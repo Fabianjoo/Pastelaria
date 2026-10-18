@@ -65,21 +65,37 @@ function mergeRecords(localRecords, remoteRecords, exclusoes = []) {
   return { records: merged, changed, pendentes };
 }
 
+// O Supabase devolve no máximo 1000 linhas por requisição (Max rows da API), mesmo sem range:
+// uma consulta só traz parte da tabela sem avisar. Busca em páginas, ordenadas por id para nenhuma
+// linha pular de página. Devolve null se alguma página falhar, para o sync ignorar a tabela.
+const TAMANHO_PAGINA = 1000;
+
+async function buscarTodos(tabela) {
+  const linhas = [];
+  for (let inicio = 0; ; inicio += TAMANHO_PAGINA) {
+    const { data, error } = await supabaseClient.from(tabela).select('*')
+      .eq('user_id', AppStorage.currentUserId)
+      .order('id')
+      .range(inicio, inicio + TAMANHO_PAGINA - 1);
+    if (error || !data) return null;
+    linhas.push(...data);
+    if (data.length < TAMANHO_PAGINA) return linhas;
+  }
+}
+
 async function supabaseSync() {
   if (!supabaseClient) return;
   if (!AppStorage.currentUserId) return;
 
   try {
     // Traz também os excluídos: é assim que uma exclusão feita em outro aparelho chega aqui
-    const respostas = await Promise.all(TABELAS_SYNC.map(tabela =>
-      supabaseClient.from(tabela).select('*').eq('user_id', AppStorage.currentUserId)
-    ));
+    const respostas = await Promise.all(TABELAS_SYNC.map(buscarTodos));
 
     let precisaRenderizar = false;
     const pendentes = {};
 
     TABELAS_SYNC.forEach((tabela, i) => {
-      const { data } = respostas[i];
+      const data = respostas[i];
       if (!data) return;
       const resultado = mergeRecords(AppStorage[tabela], data.map(fixKeys), AppStorage.exclusoesPendentes[tabela]);
       pendentes[tabela] = resultado.pendentes;

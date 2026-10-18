@@ -9,6 +9,8 @@ const vm = require('vm');
 
 const REPO = path.join(__dirname, '..');
 const USER = 'u1';
+// Como o PostgREST do Supabase: no máximo isto de linhas por requisição (Max rows da API), com ou sem range
+const MAX_ROWS = 1000;
 
 function criarBanco() {
   const linhas = { clientes: [], sessoes: [], pagamentos: [] };
@@ -16,7 +18,20 @@ function criarBanco() {
     from(tabela) {
       return {
         select() {
-          return { eq: (col, val) => Promise.resolve({ data: linhas[tabela].filter(r => r[col] === val).map(r => ({ ...r })), error: null }) };
+          const filtros = [];
+          let ordem = null, inicio = 0, fim = Infinity;
+          const consulta = {
+            eq(col, val) { filtros.push(r => r[col] === val); return consulta; },
+            order(col) { ordem = col; return consulta; },
+            range(de, ate) { inicio = de; fim = ate; return consulta; },
+            then(ok, falha) {
+              const todas = linhas[tabela].filter(r => filtros.every(f => f(r))).map(r => ({ ...r }));
+              if (ordem) todas.sort((a, b) => a[ordem] - b[ordem]);
+              const data = todas.slice(inicio, Math.min(fim + 1, inicio + MAX_ROWS));
+              return Promise.resolve({ data, error: null }).then(ok, falha);
+            }
+          };
+          return consulta;
         },
         delete() {
           return { in: (col, ids) => { linhas[tabela] = linhas[tabela].filter(r => !ids.includes(r[col])); return Promise.resolve({ error: null }); } };
@@ -166,4 +181,15 @@ test('exclusão feita sem conexão é reenviada no próximo login', async () => 
   await A2.entrar();
   assert.deepStrictEqual(A2.ids('clientes'), []);
   assert.ok(banco.linhas.clientes.find(c => c.id === 1).deleted_at);
+});
+
+test('traz todas as linhas mesmo acima do limite de 1000 por requisição do Supabase', async () => {
+  const banco = criarBanco();
+  for (let id = 1; id <= 2 * MAX_ROWS + 230; id++) {
+    banco.linhas.sessoes.push({ id, user_id: USER, tipo: 'avulsa', clienteid: 1, status: 'agendada', updated_at: '2026-01-01T00:00:00.000Z' });
+  }
+  const A = criarAparelho(banco);
+  await A.entrar();
+
+  assert.strictEqual(A.ids('sessoes').length, 2 * MAX_ROWS + 230);
 });
