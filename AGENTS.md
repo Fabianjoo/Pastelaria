@@ -5,6 +5,8 @@ Projeto estático (Vanilla JS, HTML5, CSS3). Sem build, sem dependências, sem p
 ## Executar
 Abra `index.html` em qualquer navegador moderno.
 
+Testes do sync (Node 18+, sem dependências): `node --test 'tests/*.test.js'`. Rode ao mexer em `js/core/storage.js` ou `js/core/supabase.js`.
+
 ## Script load order (index.html)
 Dependência importa porque módulos sobrescrevem funções globais:
 1. `@supabase/supabase-js` (CDN) — cria `window.supabase`
@@ -37,8 +39,9 @@ Dependência importa porque módulos sobrescrevem funções globais:
 
 ## Regras de estado
 - **Nunca acesse `localStorage` diretamente.** Use sempre `AppStorage.salvarDados()` e `AppStorage.carregarDados()`.
-- `salvarDados()` persiste em localStorage + Supabase (assíncrono, fire-and-forget). Usa `Promise.allSettled` — falha em uma tabela não trava as outras.
-- `supabaseSync()` normaliza **case das colunas** (lowercase no upsert, mapeamento camelCase no recebimento) e inclui registros legados **sem `user_id`** no sync.
+- `salvarDados()` persiste em localStorage + Supabase (assíncrono, fire-and-forget) e envia **só os registros que mudaram** desde o último save da aba (`ultimoEstado`); o que mudou ganha `updated_at`. Envio da tabela inteira faz um aparelho ou aba desatualizado sobrescrever o que outro gravou. Usa `Promise.allSettled` — falha em uma tabela não trava as outras.
+- **Exclusão é reversível (soft delete).** As três tabelas têm `deleted_at` (preenchido = excluído). Para excluir, tire o registro do array e chame `salvarDados()`: ele entra em `AppStorage.exclusoesPendentes` e sobe com `deleted_at` até o Supabase confirmar. O app só faz upsert, nunca `delete()`, e os arrays de `AppStorage` guardam só registros ativos. Consultar e restaurar: `supabase-migration-deleted_at.sql`.
+- `supabaseSync()` (login e recarregamento) mescla registro a registro pelo `updated_at`, e o mais novo vence. Traz também os excluídos, que é como uma exclusão chega aos outros aparelhos, e reenvia o que o banco não tem ou tem mais velho. Registro que falta no banco continua ativo. Também normaliza **case das colunas** (lowercase no upsert, camelCase no recebimento) e inclui registros legados **sem `user_id`**.
 - `carregarDados()` carrega de localStorage (síncrono). `carregarDadosRemoto()` carrega do Supabase em background.
 - Estado centralizado em `AppStorage.clientes`, `AppStorage.sessoes` e `AppStorage.pagamentos`.
 - Para configurar Supabase: preencha `js/core/supabase-config.js` com URL e anonKey do projeto, e execute `supabase-schema.sql` no SQL Editor do Supabase.

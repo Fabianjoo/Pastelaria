@@ -31,34 +31,38 @@ function fixKeys(obj) {
   return out;
 }
 
-function mergeRecords(localRecords, remoteRecords) {
+const tempoRegistro = r => new Date(r.updated_at || 0).getTime();
+
+// Último a escrever vence, registro a registro, pelo updated_at. Um registro ausente do banco
+// nunca conta como excluído: só sai o que veio com deleted_at. Devolve também os pendentes,
+// registros locais que o banco não tem ou tem numa versão mais velha, para reenviar.
+function mergeRecords(localRecords, remoteRecords, exclusoes = []) {
   const remoteMap = new Map(remoteRecords.map(r => [r.id, r]));
+  const excluidoEm = new Map(exclusoes.map(e => [e.id, tempoRegistro(e)]));
   const merged = [];
+  const pendentes = [];
   let changed = false;
 
   for (const local of localRecords) {
     const remote = remoteMap.get(local.id);
-    if (remote) {
-      const localT = new Date(local.updated_at || 0).getTime();
-      const remoteT = new Date(remote.updated_at || 0).getTime();
-      if (remoteT > localT) {
-        merged.push(remote);
-        changed = true;
-      } else {
-        merged.push(local);
-      }
-      remoteMap.delete(local.id);
-    } else {
-      merged.push(local);
+    remoteMap.delete(local.id);
+    if (remote && tempoRegistro(remote) > tempoRegistro(local)) {
+      if (!remote.deleted_at) merged.push(remote);
+      changed = true;
+      continue;
     }
+    merged.push(local);
+    if (!remote || tempoRegistro(local) > tempoRegistro(remote)) pendentes.push(local);
   }
 
   for (const remote of remoteMap.values()) {
+    if (remote.deleted_at) continue;
+    if (excluidoEm.get(remote.id) >= tempoRegistro(remote)) continue; // exclusão local ainda na fila
     merged.push(remote);
     changed = true;
   }
 
-  return { records: merged, changed };
+  return { records: merged, changed, pendentes };
 }
 
 async function supabaseSync() {
@@ -66,88 +70,61 @@ async function supabaseSync() {
   if (!AppStorage.currentUserId) return;
 
   try {
-    const [{ data: clientes }, { data: sessoes }, { data: pagamentos }] = await Promise.all([
-      supabaseClient.from('clientes').select('*').eq('user_id', AppStorage.currentUserId),
-      supabaseClient.from('sessoes').select('*').eq('user_id', AppStorage.currentUserId),
-      supabaseClient.from('pagamentos').select('*').eq('user_id', AppStorage.currentUserId)
-    ]);
+    // Traz também os excluídos: é assim que uma exclusão feita em outro aparelho chega aqui
+    const respostas = await Promise.all(TABELAS_SYNC.map(tabela =>
+      supabaseClient.from(tabela).select('*').eq('user_id', AppStorage.currentUserId)
+    ));
 
     let precisaRenderizar = false;
+    const pendentes = {};
 
-    if (clientes) {
-      const { records, changed } = mergeRecords(AppStorage.clientes, clientes);
-      if (changed) {
-        AppStorage.clientes = records;
+    TABELAS_SYNC.forEach((tabela, i) => {
+      const { data } = respostas[i];
+      if (!data) return;
+      const resultado = mergeRecords(AppStorage[tabela], data.map(fixKeys), AppStorage.exclusoesPendentes[tabela]);
+      pendentes[tabela] = resultado.pendentes;
+      if (resultado.changed) {
+        AppStorage[tabela] = resultado.records;
         precisaRenderizar = true;
       }
+    });
+
+    if (precisaRenderizar) {
+      AppStorage.salvarDadosLocal();
+
+      if (typeof renderizarClientes === 'function') renderizarClientes();
+      if (typeof renderDashboard === 'function') renderDashboard();
+      if (typeof atualizarSessoesHoje === 'function') atualizarSessoesHoje();
+      if (typeof renderCalendario === 'function') renderCalendario();
+      if (typeof renderHistorico === 'function') renderHistorico();
     }
 
-    if (sessoes) {
-      const { records, changed } = mergeRecords(AppStorage.sessoes, sessoes.map(fixKeys));
-      if (changed) {
-        AppStorage.sessoes = records;
-        precisaRenderizar = true;
-      }
-    }
-
-    if (pagamentos) {
-      const { records, changed } = mergeRecords(AppStorage.pagamentos, pagamentos.map(fixKeys));
-      if (changed) {
-        AppStorage.pagamentos = records;
-        precisaRenderizar = true;
-      }
-    }
-
-    if (!precisaRenderizar) return;
-
-    AppStorage.salvarDadosLocal();
-    supabaseSalvar();
-
-    if (typeof renderizarClientes === 'function') renderizarClientes();
-    if (typeof renderDashboard === 'function') renderDashboard();
-    if (typeof atualizarSessoesHoje === 'function') atualizarSessoesHoje();
-    if (typeof renderCalendario === 'function') renderCalendario();
-    if (typeof renderHistorico === 'function') renderHistorico();
+    supabaseSalvar(pendentes);
   } catch (e) {
     console.warn('[Supabase] Erro ao sincronizar dados:', e.message);
   }
 }
 
-async function syncTableSupabase(table, localRecords) {
+// Envia só os registros recebidos (upsert). Nunca apaga linha: exclusão é o registro com deleted_at.
+async function syncTableSupabase(table, registros) {
   const userId = AppStorage.currentUserId;
   if (!userId) return;
 
-  const meusRegistros = localRecords.filter(r => !r.user_id || r.user_id === userId).map(r => ({
-    ...r,
-    user_id: userId
-  }));
-  const localIds = meusRegistros.map(r => r.id);
-
-  const { data: existing } = await supabaseClient.from(table).select('id').eq('user_id', userId);
-  if (existing) {
-    const idsToDelete = existing
-      .filter(r => !localIds.includes(r.id))
-      .map(r => r.id);
-    if (idsToDelete.length > 0) {
-      const { error } = await supabaseClient.from(table).delete().in('id', idsToDelete);
-      if (error) throw error;
-    }
-  }
-
+  const meusRegistros = registros.filter(r => !r.user_id || r.user_id === userId);
   if (meusRegistros.length === 0) return;
 
-  const registros = meusRegistros.map(r => ({
-    ...r,
-    updated_at: new Date().toISOString()
-  }));
+  const agora = new Date().toISOString();
 
-  // Normaliza chaves para lowercase (PostgreSQL não-quotado é case-folded)
-  const todasChaves = [...new Set(registros.flatMap(r => Object.keys(r)))];
-  const normalizados = registros.map(r => {
+  // Normaliza chaves para lowercase (PostgreSQL não-quotado é case-folded). deleted_at vai
+  // sempre, para que um registro enviado sem ele fique ativo no banco.
+  const todasChaves = [...new Set(['deleted_at', ...meusRegistros.flatMap(r => Object.keys(r))])];
+  const normalizados = meusRegistros.map(r => {
     const obj = {};
     for (const chave of todasChaves) {
       obj[chave.toLowerCase()] = r[chave] !== undefined ? r[chave] : null;
     }
+    obj.user_id = userId;
+    obj.updated_at = r.updated_at || agora;
     return obj;
   });
 
@@ -162,14 +139,17 @@ async function syncTableSupabase(table, localRecords) {
   }
 }
 
-async function supabaseSalvar() {
-  if (!supabaseClient) return;
+// alterados: { tabela: [registros] }. As exclusões pendentes vão junto em todo envio até o banco confirmar.
+async function supabaseSalvar(alterados = {}) {
+  if (!supabaseClient || !AppStorage.currentUserId) return;
 
-  const results = await Promise.allSettled([
-    syncTableSupabase('clientes', AppStorage.clientes),
-    syncTableSupabase('sessoes', AppStorage.sessoes),
-    syncTableSupabase('pagamentos', AppStorage.pagamentos)
-  ]);
+  const results = await Promise.allSettled(TABELAS_SYNC.map(async tabela => {
+    const exclusoes = [...AppStorage.exclusoesPendentes[tabela]];
+    await syncTableSupabase(tabela, [...(alterados[tabela] || []), ...exclusoes]);
+    AppStorage.exclusoesPendentes[tabela] = AppStorage.exclusoesPendentes[tabela].filter(e => !exclusoes.includes(e));
+  }));
+
+  AppStorage.salvarExclusoesPendentes();
 
   for (const r of results) {
     if (r.status === 'rejected') {

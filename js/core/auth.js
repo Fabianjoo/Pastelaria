@@ -268,10 +268,7 @@ const AppAuth = {
     document.getElementById('logout-btn').style.display = 'none';
     document.getElementById('user-email').textContent = '';
 
-    AppStorage.clientes = [];
-    AppStorage.sessoes = [];
-    AppStorage.pagamentos = [];
-    AppStorage.salvarDadosLocal();
+    AppStorage.limparDados();
   },
 
   async logout() {
@@ -283,10 +280,7 @@ const AppAuth = {
       // ignora
     } finally {
       AppStorage.currentUserId = null;
-      AppStorage.clientes = [];
-      AppStorage.sessoes = [];
-      AppStorage.pagamentos = [];
-      AppStorage.salvarDadosLocal();
+      AppStorage.limparDados();
       this.showLogin();
     }
   }

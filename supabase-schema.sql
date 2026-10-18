@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS clientes (
   cidade TEXT DEFAULT '',
   observacoes TEXT DEFAULT '',
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ -- preenchido = excluído (o app nunca apaga linha)
 );
 
 -- Criar tabela de sessões
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS sessoes (
   observacaoCancelamento TEXT DEFAULT '',
   dataCancelamento TEXT DEFAULT '',
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ -- preenchido = excluído (o app nunca apaga linha)
 );
 
 -- Criar tabela de pagamentos
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS pagamentos (
   data TEXT NOT NULL,
   obs TEXT DEFAULT '',
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  updated_at TIMESTAMPTZ DEFAULT NOW(),
+  deleted_at TIMESTAMPTZ -- preenchido = excluído (o app nunca apaga linha)
 );
 
 CREATE INDEX IF NOT EXISTS idx_pagamentos_pacoteId ON pagamentos(pacoteId);
